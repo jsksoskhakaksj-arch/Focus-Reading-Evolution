@@ -2458,7 +2458,7 @@ function skinProps() {
 /* ===== ของตกแต่งที่ผู้เล่นวางเอง (ไม่ผูกกับสกิน) + โหมดประหยัดเครื่อง ===== */
 var LITE = false, INAME = '', DECO = {};
 try { LITE = localStorage.getItem('fre.lite') === '1'; INAME = (localStorage.getItem('fre.iname') || '').slice(0, 14); DECO = JSON.parse(localStorage.getItem('fre.deco') || '{}') || {}; } catch (eD) { DECO = {}; }
-function saveDeco() { try { localStorage.setItem('fre.deco', JSON.stringify(DECO)); localStorage.setItem('fre.iname', INAME); localStorage.setItem('fre.lite', LITE ? '1' : '0'); } catch (e) { } }
+function saveDeco() { if (ownerChanged()) { return; } try { localStorage.setItem('fre.deco', JSON.stringify(DECO)); localStorage.setItem('fre.iname', INAME); localStorage.setItem('fre.lite', LITE ? '1' : '0'); } catch (e) { } }
 
 /* ช่องวาง: [u, v, ชั่วโมงที่ปลดล็อก] */
 var DSLOTS = [[1.6, 8.5, 0], [3.0, 8.7, 0], [4.4, 8.7, 10], [5.8, 8.6, 30], [7.2, 8.3, 60], [8.5, 6.8, 120], [0.5, 6.2, 220], [8.5, 4.6, 360]];
@@ -2659,7 +2659,14 @@ function sanitize(r, keepTimer) {
   return s;
 }
 
+/* ===== กันหลายแท็บ: แท็บที่ถือข้อมูลบัญชีเก่าต้องห้ามเขียนทับ ===== */
+function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+function sessUid() { try { return (JSON.parse(localStorage.getItem('fre.cloud.v1')) || {}).uid || ''; } catch (e) { return ''; } }
+var TAB_OWNER = lsGet('fre.owner'), TAB_SESS = sessUid(), READY = false;
+function ownerChanged() { return lsGet('fre.owner') !== TAB_OWNER; }  /* ข้อมูลในเครื่องเปลี่ยนเจ้าของแล้ว */
+function stale() { return ownerChanged() || sessUid() !== TAB_SESS; } /* หรือ session เปลี่ยน */
 function save() {
+  if (ownerChanged()) { return; }
   try {
     localStorage.setItem(KEY, JSON.stringify(S));
     if (!storageOK) { storageOK = true; $('warn').hidden = true; }
@@ -2894,14 +2901,17 @@ function cLoad() {
     if (o && typeof o === 'object') { CS.tok = String(o.tok || ''); CS.ref = String(o.ref || ''); CS.exp = Number(o.exp) || 0; CS.uid = String(o.uid || ''); CS.mail = String(o.mail || ''); }
   } catch (e) { }
 }
-function cSave() {
+function cSave(force) {
+  if (!force && stale()) { return; }
   try { localStorage.setItem(CK, JSON.stringify({ tok: CS.tok, ref: CS.ref, exp: CS.exp, uid: CS.uid, mail: CS.mail })); } catch (e) { }
+  TAB_SESS = sessUid();
 }
-function cClear() { CS.tok = ''; CS.ref = ''; CS.exp = 0; CS.uid = ''; CS.mail = ''; CS.nick = ''; CS.board = null; try { localStorage.removeItem(CK); } catch (e) { } }
+function cClear() { CS.tok = ''; CS.ref = ''; CS.exp = 0; CS.uid = ''; CS.mail = ''; CS.nick = ''; CS.board = null; if (stale()) { return; } try { localStorage.removeItem(CK); } catch (e) { } TAB_SESS = sessUid(); }
 function signedIn() { return !!(CS.tok && CS.uid); }
 
 function cFetch(path, opt) {
   opt = opt || {};
+  if (!opt.anon && !opt.force && stale()) { return Promise.reject(new Error('stale tab')); }
   var h = { apikey: CLOUD.key, 'Content-Type': 'application/json' };
   h.Authorization = 'Bearer ' + (opt.anon || !CS.tok ? CLOUD.key : CS.tok);
   if (opt.prefer) { h.Prefer = opt.prefer; }
@@ -2916,8 +2926,9 @@ function cFetch(path, opt) {
     });
 }
 function cRefresh() {
-  if (!CS.ref) { return Promise.reject(new Error('no refresh')); }
+  if (!CS.ref || stale()) { return Promise.reject(new Error('no refresh')); }
   return cFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', anon: true, body: { refresh_token: CS.ref } }).then(function (j) {
+    if (stale()) { throw new Error('stale tab'); }
     CS.tok = j.access_token; CS.ref = j.refresh_token || CS.ref; CS.exp = Date.now() + (j.expires_in || 3600) * 1000;
     if (j.user && j.user.id) { CS.uid = j.user.id; CS.mail = j.user.email || CS.mail; }
     cSave();
@@ -2937,7 +2948,8 @@ function cTakeHash() {
   try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
   if (!p.access_token) { return Promise.resolve(false); }
   CS.tok = p.access_token; CS.ref = p.refresh_token || ''; CS.exp = Date.now() + (parseInt(p.expires_in, 10) || 3600) * 1000;
-  return cFetch('/auth/v1/user').then(function (u) { CS.uid = u.id; CS.mail = u.email || ''; cSave(); return true; }).catch(function () { cClear(); return false; });
+  CS.uid = ''; CS.nick = ''; /* ยังไม่รู้ว่าเป็นใคร ห้ามซิงก์ระหว่างรอ */
+  return cFetch('/auth/v1/user', { force: true }).then(function (u) { CS.uid = u.id; CS.mail = u.email || ''; cSave(true); return true; }).catch(function () { cClear(); return false; });
 }
 function mondayKey() {
   var d = new Date(), k = (d.getDay() + 6) % 7;
@@ -2958,7 +2970,7 @@ function cLoadProfile() {
   });
 }
 function cPush(force) {
-  if (!cloudOn() || !signedIn() || !CS.nick) { return Promise.resolve(); }
+  if (!READY || !cloudOn() || !signedIn() || !CS.nick) { return Promise.resolve(); }
   var tot = Math.floor(S.total), now = Date.now();
   if (!force && tot === CS.lastTotal && now - CS.lastPush < 600000) { return Promise.resolve(); }
   return cEnsure().then(function () {
@@ -2996,13 +3008,14 @@ function bkPush(keep) {
   var body = { id: CS.uid, data: bkPack(), total_sec: Math.floor(S.total), updated_at: new Date().toISOString() }, sig = bkSig();
   return cEnsure().then(function () {
     var h = { apikey: CLOUD.key, 'Content-Type': 'application/json', Authorization: 'Bearer ' + CS.tok, Prefer: 'resolution=merge-duplicates,return=minimal' }, txt = JSON.stringify(body);
+    if (stale()) { throw new Error('stale tab'); }
     if (keep && txt.length < 60000) { return fetch(CLOUD.url.replace(/\/$/, '') + '/rest/v1/user_state?on_conflict=id', { method: 'POST', headers: h, body: txt, keepalive: true }); }
     return cFetch('/rest/v1/user_state?on_conflict=id', { method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal', body: body });
   }).then(function () { BS.sig = sig; BS.pushAt = Date.now(); BS.okAt = Date.now(); });
 }
 function bkSync(force) {
   var now = Date.now(), pulled = false;
-  if (!cloudOn() || !signedIn() || !bkOn() || BS.busy) { return Promise.resolve('skip'); }
+  if (!READY || !cloudOn() || !signedIn() || !bkOn() || BS.busy) { return Promise.resolve('skip'); }
   if (!force && now - BS.pullAt < 300000 && bkSig() === BS.sig) { return Promise.resolve('idle'); }
   if (!force && bkSig() !== BS.sig && now - BS.pushAt < 60000 && now - BS.pullAt < 300000) { return Promise.resolve('wait'); }
   BS.busy = true;
@@ -3012,6 +3025,7 @@ function bkSync(force) {
     return cFetch('/rest/v1/user_state?select=data&id=eq.' + encodeURIComponent(CS.uid));
   }).then(function (r) {
     var row = r && r[0], c, changed = false;
+    if (stale()) { return 'skip'; }
     if (pulled) {
       BS.pullAt = Date.now();
       if (row && row.data) { c = sanitize(row.data, false); if (c) { changed = bkMerge(c); } }
@@ -3022,7 +3036,7 @@ function bkSync(force) {
   }).then(function (m) { BS.busy = false; BS.msg = ''; return m; }, function (e) { BS.busy = false; BS.msg = 'สำรองอัตโนมัติไม่สำเร็จ: ' + cWhy(e); throw e; });
 }
 function bkFlush() {
-  if (!cloudOn() || !signedIn() || !bkOn() || BS.busy || bkSig() === BS.sig) { return; }
+  if (!READY || stale() || !cloudOn() || !signedIn() || !bkOn() || BS.busy || bkSig() === BS.sig) { return; }
   bkPush(true).catch(function () { });
 }
 function bkWipe() {
@@ -3037,6 +3051,7 @@ window.addEventListener('pagehide', bkFlush);
 var ISL_K = 'fre.isl_at', islT = 0;
 function islAt() { try { return Number(localStorage.getItem(ISL_K)) || 0; } catch (e) { return 0; } }
 function islTouch() {
+  if (ownerChanged()) { return; }
   try { localStorage.setItem(ISL_K, String(Date.now())); } catch (e) { }
   if (!cloudOn() || !signedIn()) { return; }
   clearTimeout(islT); islT = setTimeout(function () { islPush().catch(function () { }); }, 1500);
@@ -3050,7 +3065,7 @@ function islPush() {
 }
 function islApply(d) {
   var k, ids = {}, i, nd = {}, n;
-  if (!d || typeof d !== 'object') { return false; }
+  if (ownerChanged() || !d || typeof d !== 'object') { return false; }
   for (i = 0; i < DITEMS.length; i++) { ids[DITEMS[i][0]] = 1; }
   SKIN = (typeof d.skin === 'string' && SKINS[d.skin]) ? d.skin : 'classic';
   INAME = typeof d.name === 'string' ? d.name.replace(/[<>]/g, '').slice(0, 14) : '';
@@ -3062,6 +3077,7 @@ function islApply(d) {
 }
 function islSync() {
   return cEnsure().then(function () { return cFetch('/rest/v1/island_prefs?select=data,updated_at&id=eq.' + encodeURIComponent(CS.uid)); }).then(function (r) {
+    if (stale()) { return 'skip'; }
     var row = r && r[0], cAt = row ? (Date.parse(row.updated_at) || 0) : 0, loc = islAt();
     if (row && (cAt > loc || (loc === 0 && cAt > 0))) {
       if (islApply(row.data)) { try { localStorage.setItem(ISL_K, String(cAt)); } catch (e) { } if (typeof renderSettings === 'function') { renderSettings(); } return 'pulled'; }
@@ -3218,35 +3234,58 @@ if ($('acctOut')) {
 renderInstall();
 
 /* ===== กันข้อมูลข้ามบัญชี: เก็บว่าข้อมูลในเครื่องเป็นของบัญชีไหน ถ้าล็อกอินด้วยบัญชีอื่น ให้เริ่มใหม่ ===== */
-var OWNER_K = 'fre.owner', STASH_K = 'fre.stash.';
+var OWNER_K = 'fre.owner', STASH_K = 'fre.stash.', STASH_ISL_K = 'fre.stashisl.';
 function ownerGuard() {
-  var prev = '', old, st = null, raw = null;
+  var prev = lsGet(OWNER_K), st = null, isl = null;
   if (!signedIn()) { return false; }
-  try { prev = localStorage.getItem(OWNER_K) || ''; } catch (e) { }
+  /* แท็บอื่นอาจบันทึกหรือสลับบัญชีไปแล้วระหว่างรอ: อ่านจากเครื่องใหม่ก่อนตัดสินใจ */
+  if (lsGet(KEY)) { load(); }
+  TAB_OWNER = prev;
   if (prev && prev !== CS.uid) {
-    /* เก็บสำเนาของบัญชีเดิมไว้ในเครื่อง เผื่อกลับมาล็อกอินบัญชีนั้นอีก (ไม่ปะปนกับบัญชีใหม่) */
-    try { localStorage.setItem(STASH_K + prev, JSON.stringify(S)); } catch (e1) { }
-    try { raw = localStorage.getItem(STASH_K + CS.uid); } catch (e2) { }
-    if (raw) { try { st = sanitize(JSON.parse(raw), true); } catch (e3) { st = null; } }
+    /* เก็บสำเนาบัญชีเดิมให้สำเร็จก่อน ถ้าเก็บไม่ได้ (พื้นที่เต็ม) ห้ามล้างข้อมูล */
+    try {
+      localStorage.setItem(STASH_K + prev, JSON.stringify(S));
+      localStorage.setItem(STASH_ISL_K + prev, JSON.stringify({ skin: lsGet('fre.skin') || 'classic', name: lsGet('fre.iname'), deco: JSON.parse(lsGet('fre.deco') || '{}'), at: lsGet(ISL_K) }));
+    } catch (e1) {
+      cClear(); toast('พื้นที่เก็บข้อมูลไม่พอ จึงยังไม่สลับบัญชี ข้อมูลเดิมอยู่ครบ'); return false;
+    }
+    try { st = sanitize(JSON.parse(lsGet(STASH_K + CS.uid)), true); } catch (e2) { st = null; }
+    try { isl = JSON.parse(lsGet(STASH_ISL_K + CS.uid)); } catch (e3) { isl = null; }
     S = st || defaultState();
-    try { localStorage.removeItem(STASH_K + CS.uid); } catch (e4) { }
     save();
-    SKIN = 'classic'; INAME = ''; DECO = {};
-    try { localStorage.setItem('fre.skin', 'classic'); localStorage.removeItem(ISL_K); } catch (e5) { }
-    saveDeco();
+    islApply(isl || { skin: 'classic', name: '', deco: {} });
+    try {
+      if (isl && isl.at) { localStorage.setItem(ISL_K, isl.at); } else { localStorage.removeItem(ISL_K); }
+      if (lsGet(KEY) === JSON.stringify(S)) { localStorage.removeItem(STASH_K + CS.uid); localStorage.removeItem(STASH_ISL_K + CS.uid); }
+    } catch (e5) { }
+    /* เขียนเจ้าของใหม่เป็นอย่างสุดท้าย แท็บอื่นจะโหลดใหม่เมื่อข้อมูลครบแล้วเท่านั้น */
+    try { localStorage.setItem(OWNER_K, CS.uid); } catch (e4) { }
+    TAB_OWNER = lsGet(OWNER_K);
     BS.sig = ''; BS.pullAt = 0; CS.nick = ''; CS.board = null; CS.lastTotal = -1;
-    try { localStorage.setItem(OWNER_K, CS.uid); } catch (e6) { }
-    if (typeof renderAll === 'function') { renderAll(); }
+    shownEra = curEra(); finShown = S.total >= GOAL_H * 3600; view = null;
+    renderAll();
     return true;
   }
-  try { localStorage.setItem(OWNER_K, CS.uid); } catch (e7) { }
+  try { localStorage.setItem(OWNER_K, CS.uid); } catch (e6) { }
+  TAB_OWNER = lsGet(OWNER_K);
   return false;
 }
+/* แท็บอื่นเปลี่ยนบัญชีหรือออกจากระบบ: โหลดหน้าใหม่ให้ตรงกัน */
+function reloadIfStale() { if (stale()) { location.reload(); } }
+window.addEventListener('storage', function (e) {
+  var u = sessUid();
+  /* session เปลี่ยนเป็นบัญชีใหม่แต่ข้อมูลยังไม่สลับ: รอเหตุการณ์ OWNER_K ก่อน */
+  if (e.key === null || e.key === OWNER_K || (e.key === CK && (!u || u === lsGet(OWNER_K)))) { reloadIfStale(); }
+});
+window.addEventListener('pageshow', function (e) { if (e.persisted) { reloadIfStale(); } });
 function cBoot() {
   if (!cloudOn()) { cRender(); return; }
   cLoad();
+  TAB_SESS = sessUid();
   cTakeHash().then(function (got) {
-    if (signedIn()) { if (ownerGuard()) { toast('เปลี่ยนบัญชี เริ่มความคืบหน้าของบัญชีนี้ใหม่'); } return cLoadProfile().then(function () { if (got) { toast('เข้าสู่ระบบแล้ว'); } }).catch(function () { }).then(function () { return islSync(); }).then(function (m) { if (m === 'pulled') { toast('นำค่าตกแต่งเกาะจากบัญชีมาใช้แล้ว'); } }).catch(function () { }).then(function () { return bkSync(true); }).then(function (m) { if (m === 'merged') { toast('รวมความคืบหน้าจากบัญชีเข้ามาแล้ว'); } cRender(); }).catch(function () { cRender(); }); }
+    var switched = ownerGuard();
+    READY = true;
+    if (signedIn()) { if (switched) { toast('เปลี่ยนบัญชี เริ่มความคืบหน้าของบัญชีนี้ใหม่'); } return cLoadProfile().then(function () { if (got) { toast('เข้าสู่ระบบแล้ว'); } }).catch(function () { }).then(function () { return islSync(); }).then(function (m) { if (m === 'pulled') { toast('นำค่าตกแต่งเกาะจากบัญชีมาใช้แล้ว'); } }).catch(function () { }).then(function () { return bkSync(true); }).then(function (m) { if (m === 'merged') { toast('รวมความคืบหน้าจากบัญชีเข้ามาแล้ว'); } cRender(); }).catch(function () { cRender(); }); }
   }).then(function () { cRender(); if (tabNow === 'rank') { cRefreshBoard(); } });
   setInterval(function () { if (signedIn() && CS.nick) { cPush(false).catch(function () { }); } bkSync(false).catch(function () { }); uReport(); }, 30000);
   uReport();
@@ -3594,7 +3633,7 @@ function renderBook() {
   }
   setHTML($('bkBody'), evs);
 }
-var BUILD = '3f7a90c2b8';
+var BUILD = '8c21d4a7e5';
 function renderSkinSel() {
   var sel = $('setSkin'), i, id, d, h = '', hrs = S.total / 3600, c;
   for (i = 0; i < SKIN_ORDER.length; i++) { id = SKIN_ORDER[i]; h += '<option value="' + id + '">' + SKINS[id].name + '</option>'; }
@@ -3812,7 +3851,7 @@ $('tab-set').addEventListener('change', function (e) {
       setTimeout(function () { if (AU.preview && !S.tm.running) { audioStop(); } AU.preview = false; }, 4000);
     } else { audioStart(S.set.sound); }
   }
-  else if (id === 'setSkin') { SKIN = SKINS[e.target.value] ? e.target.value : 'classic'; try { localStorage.setItem('fre.skin', SKIN); } catch (e7) { } islTouch(); renderSkinSel(); }
+  else if (id === 'setSkin') { SKIN = SKINS[e.target.value] ? e.target.value : 'classic'; try { if (!ownerChanged()) { localStorage.setItem('fre.skin', SKIN); } } catch (e7) { } islTouch(); renderSkinSel(); }
   else if (id === 'setIName') { INAME = e.target.value.replace(/[<>]/g, '').slice(0, 14); saveDeco(); islTouch(); }
   else if (id === 'setWeather') { WMODE = ['clear', 'rain', 'fog', 'snow'].indexOf(e.target.value) >= 0 ? e.target.value : 'auto'; try { localStorage.setItem('fre.weather', WMODE); } catch (e6) { } }
   else if (id === 'setLite') { LITE = e.target.checked; saveDeco(); }
