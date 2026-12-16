@@ -244,6 +244,15 @@ textarea{min-height:110px;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;re
 .upd{position:fixed;left:50%;transform:translateX(-50%);top:max(12px,env(safe-area-inset-top,0px));z-index:60;max-width:min(600px,calc(100vw - 24px));background:var(--forest2);color:var(--cream);border-radius:14px;padding:10px 14px;box-shadow:0 6px 20px rgba(0,0,0,.35);font-size:15px;display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .upd[hidden]{display:none}
 .upd .btn{min-height:34px;background:var(--cream);color:var(--forest2);border-color:var(--cream)}
+.nkov{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:20px;background:rgba(20,28,18,.72)}
+.nkov[hidden]{display:none}
+.nkbox{width:min(360px,100%);text-align:center;background:var(--card);border:3px solid var(--gold);border-radius:22px;padding:22px 20px 18px;box-shadow:0 10px 0 rgba(0,0,0,.25);animation:nkIn .5s ease both}
+.nkbox canvas{width:160px;height:160px;image-rendering:pixelated;display:block;margin:0 auto 6px}
+.nkbox p{color:var(--ink);font-size:15px;line-height:1.5}
+.nkname{font:700 34px var(--f-body);letter-spacing:2px;color:var(--head);min-height:44px;margin:6px 0 0}
+.nkth{font:700 16px var(--f-body);color:var(--muted);margin-bottom:12px;opacity:0;transition:opacity .6s ease}
+.nkth.on{opacity:1}
+@keyframes nkIn{from{transform:translateY(14px) scale(.96);opacity:0}to{transform:none;opacity:1}}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:max(86px,calc(env(safe-area-inset-bottom,0px) + 86px));z-index:50;max-width:min(560px,calc(100vw - 32px));background:var(--forest2);color:var(--cream);border-radius:14px;padding:10px 16px;box-shadow:0 6px 20px rgba(0,0,0,.3);font-size:15px;display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .toast .btn{min-height:34px;background:var(--cream);color:var(--forest2);border-color:var(--cream)}
 .bnav{display:none}
@@ -558,6 +567,16 @@ input[type=email]{min-height:44px;width:100%;padding:6px 12px;border:2px solid v
   </nav>
 </div>
 <div id="upd" class="upd" role="alert" hidden><span>มีเวอร์ชันใหม่แล้ว กดรีเฟรชเพื่ออัปเดต (เวลาที่กำลังจับอยู่ไม่หาย)</span><button type="button" class="btn" id="updGo">รีเฟรชหน้า</button><button type="button" class="btn" id="updLater">ภายหลัง</button></div>
+<div id="nkov" class="nkov" role="dialog" aria-modal="true" aria-labelledby="nkName" hidden>
+  <div class="nkbox">
+    <canvas id="nkCv" width="32" height="32" role="img" aria-label="NPC พิเศษบนเกาะ"></canvas>
+    <p id="nkLine">อ่านมาครบ 6 ชั่วโมงแล้ว มีอะไรจะบอกหน่อยนะ</p>
+    <h2 id="nkName" class="nkname" aria-live="polite"></h2>
+    <p id="nkTh" class="nkth">น้ำค้าง</p>
+    <p id="nkBye" class="nkth">ยินดีที่ได้รู้จักนะ ขอบคุณที่อยู่อ่านด้วยกันเสมอ</p>
+    <button type="button" class="btn" data-act="closeNk" id="nkClose">ยินดีที่ได้รู้จัก</button>
+  </div>
+</div>
 <div id="toast" class="toast" role="status" hidden></div>
 
 <script>
@@ -780,6 +799,14 @@ function eraProgress(hours, idx) {
 /* ===== บันทึกการอัปเดต (ใหม่สุดอยู่บนสุด) d = วันที่ yyyy-mm-dd; ก่อนหน้านั้นไม่มีบันทึกวันที่ ===== */
 
 var CHANGES = [
+  {
+    d: '2026-12-13',
+    t: 'เซอร์ไพรส์เมื่ออ่านครบ 6 ชั่วโมง',
+    i: [
+      'อ่านสะสมครบ 360 นาที ชื่อของ NPC พิเศษใต้ต้นไม้จะถูกเปิดเผย',
+      'ไม่มีป้ายชื่อบอกล่วงหน้า ถ้ากำลังจับเวลาอ่านอยู่ ระบบจะรอให้หยุดก่อนค่อยแสดง'
+    ]
+  },
   {
     d: '2026-12-13',
     t: 'ย้าย NPC พิเศษมาใต้ต้นไม้',
@@ -1997,6 +2024,29 @@ function reader(idx) {
 
   });
 }
+/* ===== เซอร์ไพรส์ 360 นาที: เปิดเผยชื่อ NPC =====
+   อ่านสะสมครบ 360 นาที (21600 วินาที) ชื่อจะถูกเปิดเผยหนึ่งครั้งต่อบัญชีต่อเครื่อง
+   ถ้าตอนนั้นกำลังจับเวลาอ่านอยู่ จะรอจนหยุดจับเวลาก่อน ไม่แทรกการอ่าน */
+var NK_SEC = 21600, NK_NAME = 'Namkhang', nkTimer = 0, nkPrev = null;
+function nkKey() { return 'fre.nk.' + ((typeof CS !== 'undefined' && CS.uid) || 'guest'); }
+function nkSeen() { return lsGet(nkKey()) === '1'; }
+function nkOpen() {
+  var ov = $('nkov'), cvn = $('nkCv'), g = cvn.getContext('2d'), c = sheetImg('namkhang', null), i = 0, calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  try { localStorage.setItem(nkKey(), '1'); } catch (e) { }
+  g.imageSmoothingEnabled = false; g.clearRect(0, 0, 32, 32);
+  if (c) { g.drawImage(c, 0, 128, 32, 32, 0, 0, 32, 32); }
+  $('nkName').textContent = ''; $('nkTh').classList.remove('on'); $('nkBye').classList.remove('on');
+  nkPrev = document.activeElement; ov.hidden = false; $('nkClose').focus();
+  clearTimeout(nkTimer);
+  function step() {
+    i++; $('nkName').textContent = NK_NAME.slice(0, i);
+    if (i < NK_NAME.length) { nkTimer = setTimeout(step, 260); }
+    else { nkTimer = setTimeout(function () { $('nkTh').classList.add('on'); nkTimer = setTimeout(function () { $('nkBye').classList.add('on'); }, 900); }, 500); }
+  }
+  if (calm) { $('nkName').textContent = NK_NAME; $('nkTh').classList.add('on'); $('nkBye').classList.add('on'); } else { nkTimer = setTimeout(step, 900); }
+}
+function nkClose() { clearTimeout(nkTimer); $('nkov').hidden = true; if (nkPrev && nkPrev.focus) { nkPrev.focus(); } }
+function nkCheck() { if (S.total >= NK_SEC && !nkSeen() && !S.tm.running && $('nkov').hidden) { nkOpen(); } }
 /* น้ำค้าง: ตัวละครถาวร อยู่ทุกยุคทุกสกิน */
 function namkhang() {
   add(FRONT + 11, function () {
@@ -4022,7 +4072,7 @@ function renderBook() {
   }
   setHTML($('bkBody'), evs);
 }
-var BUILD = 'c4b19d72e6';
+var BUILD = '2c9e4b60d8';
 function renderSkinSel() {
   var sel = $('setSkin'), i, id, d, h = '', hrs = S.total / 3600, c;
   for (i = 0; i < SKIN_ORDER.length; i++) { id = SKIN_ORDER[i]; h += '<option value="' + id + '">' + SKINS[id].name + '</option>'; }
@@ -4103,6 +4153,7 @@ function afterTick() {
     banner('บทส่งท้าย: อ่านครบ ' + GOAL_H + ' ชั่วโมง', 'พื้นที่ผืนนี้เดินทางจากถ้ำหินมาถึงยุคดิจิทัลแล้ว ขอบคุณที่อ่านมาตลอดทาง');
     save();
   }
+  nkCheck();
   if (todaySec() >= S.set.goal * 60 && S.gd !== today()) {
     S.gd = today();
     toast('ถึงเป้าหมายอ่านของวันนี้แล้ว');
@@ -4177,6 +4228,8 @@ document.addEventListener('click', function (e) {
     if (i <= curEra()) { bookEra = i; renderBook(); }
   } else if (act === 'live') {
     view = null; renderDynamic();
+  } else if (act === 'closeNk') {
+    nkClose();
   } else if (act === 'closeBanner') {
     $('eraBanner').hidden = true;
   } else if (act === 'toastAct') {
